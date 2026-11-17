@@ -319,3 +319,15 @@ func TestToolCalls_WhitespaceOnlyArgumentsAreAnError(t *testing.T) {
 		}
 	}
 }
+
+func TestToolCalls_IDAndNameMayArriveAfterTheFirstDelta(t *testing.T) {
+	in := `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{"}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"late","function":{"name":"slow","arguments":"}"}}]},"finish_reason":"tool_calls"}]}
+
+`
+	done := doneEvents(collectToolCalls(t, strings.NewReader(in)))[0]
+	if done.ID != "late" || done.Name != "slow" || string(done.Arguments) != "{}" {
+		t.Fatalf("done = %+v", done)
+	}
+}
