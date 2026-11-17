@@ -168,3 +168,34 @@ strawman) was already resolved by T2. These are the remaining, still-valid point
 
 **Round 2 complete (2026-06-15).** T7, T8, T9 merged to `develop`; full suite green.
 The top-voted Reddit critique (O(n²) is a strawman) was already resolved in round 1 (T2).
+
+---
+
+## Round 3 — make the central promise an API
+
+The README promises to "act on fields the moment they complete", but until now the user had to
+assemble that from raw tokens, and a token stream cannot express a string that is still open.
+
+### T10 — `fields` package  🔴 `needs-go`  (done on `next/field-events`)
+- **Goal:** a stdlib-only `fields.Tracker` that keeps a path stack and emits `FieldStart` /
+  `StringDelta` / `FieldComplete` events with RFC 6901 pointers; optional healing at `Close`.
+- **Decision:** own byte-level parser instead of a consumer of `scanner` tokens, because the
+  tokenizer only emits a string once its closing quote is seen. `scanner/` is untouched.
+- **Acceptance:** event contract documented in the package docs; table, differential
+  (`encoding/json`), chunk-boundary, escape/unicode, deep-nesting tests; `FuzzTracker`; benchmark
+  with `-benchmem`.
+
+### T11 — tool-call argument streaming  🔴 `needs-go`  (done on `next/field-events`)
+- **Goal:** `openai.NewToolCalls` for OpenAI `delta.tool_calls` and Anthropic `input_json_delta`,
+  one Tracker per call, with committed SSE fixtures.
+- **Acceptance:** grouping by index, id/name capture, interleaved parallel calls, truncation with and
+  without healing, per-call error isolation; offline example `docs/examples/tool_call_streaming`.
+
+### T12 — docs  🟢 `no-go`  (done on `next/field-events`)
+- README, USER_GUIDE, CHANGELOG (Unreleased), this section, and the structured-streaming example
+  rewritten on `fields`.
+
+### Not done / ideas
+- Markdown-fence stripping and trailing-junk tolerance in `Tracker` (use the `healer` package first).
+- Memory bounded by the largest field instead of the whole value (the Tracker keeps all bytes).
+- Releasing: nothing is tagged; version choice is left to the maintainer.

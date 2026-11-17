@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`fields` package**: `Tracker`, a push-style `io.Writer` that incrementally parses one
+  JSON value and emits `FieldStart`, `StringDelta` and `FieldComplete` events keyed by RFC 6901
+  JSON Pointers (array indices included, `~` and `/` escaped). A field is reported as soon as
+  its closing token arrives; string content is reported incrementally, decoded, and never split
+  inside a UTF-8 sequence. `WithHealing(true)` makes `Close` flush open fields as `Partial`
+  values that are always valid JSON; `WithMaxDepth` bounds nesting. Standard library only; the
+  `scanner` package is unchanged (it only reports whole strings, so the Tracker has its own
+  byte-level parser). Tested with table tests, a differential test against `encoding/json`,
+  chunk-boundary equivalence, `FuzzTracker` and benchmarks.
+- **Tool-call argument streaming** (`openai.NewToolCalls`): extracts streamed tool-call
+  arguments from OpenAI chat completion deltas (`choices[].delta.tool_calls[].function.arguments`,
+  grouped by index, `id` and `name` from the first delta) and from the Anthropic messages API
+  (`content_block_delta` / `input_json_delta.partial_json`, grouped by content block), feeding one
+  `fields.Tracker` per call. `WithToolCallHealing` heals arguments that were cut off.
+- Examples: `docs/examples/structured_streaming` rewritten on `fields`; new
+  `docs/examples/tool_call_streaming` running on committed SSE fixtures. Both run offline.
+
 ### Fixed
 
 - **Docs in sync with the API**: corrected the `healer.New` godoc example (it was

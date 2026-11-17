@@ -9,7 +9,8 @@ A resumable, byte-level Go library for **incrementally parsing and repairing JSO
 The Go standard library already streams JSON well (`encoding/json.Decoder` is O(n) and fast — see [Performance](#performance)). go-llm-stream is **not** trying to beat it on raw speed. It exists for the things the stdlib does *not* do, which come up constantly when the producer is a language model:
 
 - **Healing of malformed / truncated JSON.** Models hit token limits, drop connections, or wrap output in ```` ```json ```` fences. The [`healer`](healer/) closes unterminated strings, containers, and partial literals (`tru` → `true`) and strips markdown — turning "almost-JSON" into valid JSON you can unmarshal.
-- **Incremental, field-at-a-time consumption.** A single large structured-output object (or a tool call's `arguments`) streams across hundreds of chunks. The [`scanner`](scanner/) processes each byte **exactly once** and emits tokens as they complete, so you can render `title` before the model has finished writing `body`.
+- **Incremental, field-at-a-time consumption.** A single large structured-output object (or a tool call's `arguments`) streams across hundreds of chunks. The [`fields`](fields/) package turns it into events with a JSON-Pointer path: `FieldStart`, `StringDelta` (decoded string text as it arrives) and `FieldComplete` (the complete value), so you can render `title` before the model has finished writing `body`. The [`scanner`](scanner/) underneath processes each byte **exactly once**.
+- **Tool-call arguments.** [`openai.NewToolCalls`](openai/toolcalls.go) extracts streamed tool-call arguments from OpenAI-style (`delta.tool_calls`) and Anthropic-style (`input_json_delta`) SSE streams, one `fields.Tracker` per call.
 - **Resumability.** The low-level `Scanner`/`Tokenizer` expose `Snapshot`/`Restore` to persist parser state mid-stream and resume after a reconnect — no re-reading from the top.
 - **Pull *or* push.** Supply an `io.Reader` (`stream.NewReader`/`NewHealer`) or write chunks in as they arrive via the `io.Writer`-based `stream.Writer`.
 - **Provider-flexible deltas.** The `openai` adapter extracts content by configurable JSON path; `WithDeltaPaths`/`WithAnthropicFormat` let one stream consume OpenAI- and Anthropic-shaped events.
@@ -52,10 +53,28 @@ for token := range h.Tokens() {
 
 ## Field-at-a-time structured streaming
 
-See [docs/examples/structured_streaming/](docs/examples/structured_streaming/) for a runnable demo (no API key required) that streams one structured-output object in small chunks, prints each field as it completes, and shows the healer recovering a deliberately truncated tail that `json.Unmarshal` rejects outright.
+`fields.Tracker` is an `io.Writer`. Write chunks as they arrive; get an event per field, keyed by an RFC 6901 JSON Pointer:
+
+```go
+import "github.com/camilbenameur/go-llm-stream/fields"
+
+tr := fields.New(func(ev fields.Event) {
+    if ev.Kind == fields.FieldComplete && ev.Path == "/title" {
+        render(ev.Value) // the complete value, while "/body" is still streaming
+    }
+}, fields.WithHealing(true))
+
+for chunk := range chunks {
+    if _, err := tr.Write(chunk); err != nil { /* *fields.SyntaxError */ }
+}
+err := tr.Close() // with healing, open fields are flushed as Partial values
+```
+
+The event contract (when each event fires, how truncated values are healed) is in the [package docs](fields/doc.go). Two runnable, offline demos:
 
 ```bash
-go run ./docs/examples/structured_streaming
+go run ./docs/examples/structured_streaming   # one truncated structured output
+go run ./docs/examples/tool_call_streaming    # OpenAI and Anthropic tool calls, from committed fixtures
 ```
 
 ## Documentation
@@ -87,11 +106,12 @@ On the **O(n²) question**: a head-to-head benchmark ([details](docs/PERFORMANCE
 
 ## Reliability
 
-The scanner and healer are **fuzz-tested** (`go test -fuzz`) and cross-checked against `encoding/json.Valid`. Fuzzing has already caught and fixed real edge cases (number finalization inside containers; closure of dangling object keys). Seed/regression corpora live alongside the tests.
+The scanner, healer and field tracker are **fuzz-tested** (`go test -fuzz`) and cross-checked against `encoding/json.Valid`. Fuzzing has already caught and fixed real edge cases (number finalization inside containers; closure of dangling object keys). Seed/regression corpora live alongside the tests.
 
 ## Status
 
 - **Current release: v1.3.0** (push `io.Writer` API, multi-shape OpenAI/Anthropic deltas, fuzzing, perf; earlier `v1.0.1`–`v1.1.2` are [retracted](go.mod)).
+- **Unreleased** on this branch: the `fields` package and tool-call argument streaming (see the [Changelog](CHANGELOG.md)).
 - See the [Changelog](CHANGELOG.md) for the full history.
 
 ## License
