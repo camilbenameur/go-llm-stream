@@ -58,7 +58,7 @@ func (t *Tracker) healScalar() []byte {
 		if t.lex != lexString {
 			raw = raw[:t.escStart-t.scalarStart]
 		}
-		
+
 		raw = raw[:len(raw)-incompleteTail(raw)]
 		value = append(append([]byte(nil), raw...), '"')
 		t.flushHigh()
