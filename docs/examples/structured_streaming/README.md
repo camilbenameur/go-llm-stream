@@ -1,15 +1,13 @@
-# Structured streaming + healing demo
+# Structured streaming demo
 
-Runs with **no API key** — it uses a mock, deliberately *truncated*, markdown-fenced
-structured-output response to show the two things go-llm-stream does that the standard
-library does not:
+Runs offline with **no API key**. A mock structured-output response, deliberately
+truncated inside `body` like a model that hit its token limit, is streamed in 16-byte
+chunks into a [`fields.Tracker`](../../../fields/). The example prints each top-level field
+the moment it completes, with how many bytes had arrived by then, and shows that
+`encoding/json` rejects the same bytes.
 
-1. **Field-at-a-time consumption** — each field is surfaced the moment it completes, with
-   the byte offset at which it arrived, so you can act on early fields before the stream
-   finishes.
-2. **Healing** — the mock stream is cut off mid-`body` (no closing quote, brace, or
-   ```` ``` ````), exactly like a model that hit its token limit. `encoding/json` rejects it;
-   the healer recovers valid JSON.
+The whole example is a callback on `fields.FieldComplete` events plus a loop that writes
+chunks; healing is one option (`fields.WithHealing(true)`).
 
 ## Run
 
@@ -17,24 +15,21 @@ library does not:
 go run ./docs/examples/structured_streaming
 ```
 
-## Expected output
+## Output
 
 ```
-=== 1. Field-at-a-time streaming (with healing) ===
-Streaming a truncated, markdown-fenced structured output in 16-byte chunks...
+Streaming a truncated structured output in 16-byte chunks...
 
-  [byte  43] title      = "The Rise of Incremental Parsing"
-  [byte  53] score      = 9
-  [byte  70] published  = true
-  [byte 106] summary    = "Process each byte once."
-  [in-flight] body       = <truncated mid-value — recovered by healing in step 2>
-  ↳ [healer] injected the closing '}' — the model never sent it
+  [ 48 bytes in] /title   = "The Rise of Incremental Parsing"
+  [ 64 bytes in] /score   = 9
+  [ 80 bytes in] /tags    = ["go","streaming"]
+  [128 bytes in] /summary = "Process each byte once."
+  [162 bytes in] /body    = "Streaming LLMs emit JSON one token at a"   <- truncated by the model, completed by healing
 
-=== 2. stdlib vs healer on the raw truncated bytes ===
-  encoding/json.Unmarshal(raw):    FAILED — invalid character '`' looking for beginning of value
-  json.Unmarshal(HealBytes(raw)):  OK — recovered 5 fields
-  healed JSON: {"title":"...","score":9,"published":true,"summary":"...","body":"Streaming LLMs emit JSON one token at a"}
+encoding/json.Unmarshal on the same bytes: unexpected end of JSON input
 ```
 
-The byte offsets make the point concrete: `title` is usable at byte 43 while `summary`
-doesn't arrive until byte 106 — and the truncated `body` is still recovered by healing.
+`title` is usable after 48 bytes while `summary` only arrives at 128. The truncated
+`body` is reported with the text that did arrive, and the event carries `Partial`
+so the caller knows it is not the model's complete value. Nothing is measured here:
+the byte counts are chunk-granular positions in a fixed mock string.

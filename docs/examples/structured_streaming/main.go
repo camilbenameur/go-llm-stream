@@ -1,14 +1,10 @@
-// Command structured_streaming demonstrates go-llm-stream's two real
-// differentiators over the standard library, using a mock LLM response so it
-// runs with no API key:
+// Command structured_streaming shows how to act on the fields of one
+// structured-output object while it is still streaming, using a mock model
+// response so it runs offline with no API key.
 //
-//  1. Field-at-a-time consumption: a single structured-output object streams in
-//     small chunks, and each field is surfaced the moment it completes — you can
-//     act on "title" long before "body" finishes.
-//  2. Healing: the mock stream is wrapped in a ```json markdown fence and is
-//     TRUNCATED (the closing brace and fence never arrive), exactly like a model
-//     that hit its token limit. encoding/json rejects it outright; the healer
-//     recovers valid JSON.
+// The mock response is cut off mid-"body", like a model that hit its token
+// limit. encoding/json rejects it outright; a fields.Tracker with healing
+// reports each field as it completes and recovers the rest as a partial value.
 //
 // Run it:
 //
@@ -16,128 +12,69 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
 	"time"
 
-	"github.com/camilbenameur/go-llm-stream/healer"
-	"github.com/camilbenameur/go-llm-stream/stream"
+	"github.com/camilbenameur/go-llm-stream/fields"
 )
 
-// mockResponse is what a model might stream for a structured-output request:
-// markdown-fenced and cut off mid-stream (no closing `}` and no closing ```).
-const mockResponse = "```json\n" +
-	`{"title":"The Rise of Incremental Parsing",` +
+// mockResponse is what a model might stream for a structured-output request,
+// truncated inside "body": no closing quote, no closing brace.
+const mockResponse = `{"title":"The Rise of Incremental Parsing",` +
 	`"score":9,` +
-	`"published":true,` +
+	`"tags":["go","streaming"],` +
 	`"summary":"Process each byte once.",` +
 	`"body":"Streaming LLMs emit JSON one token at a`
-	// <-- truncated mid-sentence inside "body": no closing quote, no closing
-	//     brace, no closing fence. Exactly like a model that hit its token limit.
 
-// chunkedReader hands out the payload in small pieces with a tiny delay, to
-// simulate a real network stream rather than one big buffer.
-type chunkedReader struct {
-	data      string
-	pos       int
-	chunkSize int
-	delay     time.Duration
-}
-
-func (c *chunkedReader) Read(p []byte) (int, error) {
-	if c.pos >= len(c.data) {
-		return 0, io.EOF
-	}
-	time.Sleep(c.delay)
-	end := c.pos + c.chunkSize
-	if end > len(c.data) {
-		end = len(c.data)
-	}
-	n := copy(p, c.data[c.pos:end])
-	c.pos += n
-	return n, nil
-}
+const chunkSize = 16
 
 func main() {
-	fmt.Println("=== 1. Field-at-a-time streaming (with healing) ===")
-	fmt.Println("Streaming a truncated, markdown-fenced structured output in 16-byte chunks...")
-	fmt.Println()
+	fmt.Printf("Streaming a truncated structured output in %d-byte chunks...\n\n", chunkSize)
 
-	ctx := context.Background()
-	reader := &chunkedReader{data: mockResponse, chunkSize: 16, delay: 8 * time.Millisecond}
-
-	h := stream.NewHealer(ctx, reader) // default opts: strip markdown + auto-close
-	defer h.Close()
-
-	var pendingKey string
-	for token := range h.Tokens() {
-		// Tokens synthesized by the healer to close a truncated stream carry no
-		// position (End == 0); real tokens from the wire have a byte offset.
-		injected := token.End == 0
-		switch token.Kind {
-		case stream.TokenString:
-			if token.IsKey {
-				pendingKey = unquote(token.Raw)
-				continue
-			}
-			if injected {
-				continue
-			}
-			emit(pendingKey, fmt.Sprintf("%q", unquote(token.Raw)), token.End)
-			pendingKey = ""
-		case stream.TokenNumber, stream.TokenBool, stream.TokenNull:
-			if injected {
-				continue
-			}
-			emit(pendingKey, string(token.Raw), token.End)
-			pendingKey = ""
-		case stream.TokenObjectEnd:
-			if pendingKey != "" {
-				fmt.Printf("  [in-flight] %-10s = <truncated mid-value — recovered by healing in step 2>\n", pendingKey)
-				pendingKey = ""
-			}
-			fmt.Println("  ↳ [healer] injected the closing '}' — the model never sent it")
-		case stream.TokenError:
-			fmt.Printf("  ! error: %v\n", token.Err)
+	var received int // bytes written so far, to show how much had arrived when each field completed
+	tr := fields.New(func(ev fields.Event) {
+		// Only top-level fields; nested events carry longer paths.
+		if ev.Kind != fields.FieldComplete || strings.Count(ev.Path, "/") != 1 {
+			return
 		}
-	}
+		note := ""
+		if ev.Partial {
+			note = "   <- truncated by the model, completed by healing"
+		}
+		fmt.Printf("  [%3d bytes in] %-8s = %s%s\n", received, ev.Path, ev.Value, note)
+	}, fields.WithHealing(true))
 
-	fmt.Println()
-	fmt.Println("=== 2. stdlib vs healer on the raw truncated bytes ===")
-	raw := []byte(mockResponse)
-
-	var viaStdlib map[string]any
-	if err := json.Unmarshal(raw, &viaStdlib); err != nil {
-		fmt.Printf("  encoding/json.Unmarshal(raw):    FAILED — %v\n", err)
-	}
-
-	healed := healer.HealBytes(raw) // strips the fence + closes the JSON
-	var viaHealer map[string]any
-	if err := json.Unmarshal(healed, &viaHealer); err != nil {
-		fmt.Printf("  json.Unmarshal(HealBytes(raw)):  FAILED — %v\n", err)
-	} else {
-		fmt.Printf("  json.Unmarshal(HealBytes(raw)):  OK — recovered %d fields\n", len(viaHealer))
-		fmt.Printf("  healed JSON: %s\n", healed)
-	}
-}
-
-// emit prints a field as soon as it has fully arrived, with the stream offset
-// (in bytes) at which it completed — making the "early field access" concrete.
-func emit(key, value string, offset int64) {
-	if key == "" {
+	if err := feed(tr, strings.NewReader(mockResponse), &received); err != nil {
+		fmt.Println("error:", err)
 		return
 	}
-	fmt.Printf("  [byte %3d] %-10s = %s\n", offset, key, value)
+
+	var viaStdlib map[string]any
+	err := json.Unmarshal([]byte(mockResponse), &viaStdlib)
+	fmt.Printf("\nencoding/json.Unmarshal on the same bytes: %v\n", err)
 }
 
-// unquote strips the surrounding double quotes from a raw JSON string token.
-func unquote(raw []byte) string {
-	s := string(raw)
-	if len(s) >= 2 && strings.HasPrefix(s, `"`) && strings.HasSuffix(s, `"`) {
-		return s[1 : len(s)-1]
+// feed copies r into tr chunk by chunk with a small delay, like a network
+// stream, then closes tr.
+func feed(tr *fields.Tracker, r io.Reader, received *int) error {
+	buf := make([]byte, chunkSize)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			*received += n
+			if _, werr := tr.Write(buf[:n]); werr != nil {
+				return werr
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if err == io.EOF {
+			return tr.Close()
+		}
+		if err != nil {
+			return err
+		}
 	}
-	return strings.TrimPrefix(s, `"`) // truncated string: only the opening quote
 }
