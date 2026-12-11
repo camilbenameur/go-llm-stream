@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Memory safety and robustness**: `healer.StripMarkdown` no longer returns a slice of a pooled buffer; `healer.Close` no longer races the producer goroutine; `scanner` `Depth`/`BytesConsumed` are safe after `Close`; the SSE decoder line cap is now 8 MiB (configurable with `NewDecoderSize`) instead of 64 KiB; `sse.EventStream.Close` is idempotent and `Err` is race-free.
 - **Docs in sync with the API**: corrected the `healer.New` godoc example (it was
   missing the `ctx` argument), reconciled the `scanner` package doc's benchmark
   numbers with `docs/PERFORMANCE.md`, and documented the push `Writer` and the
