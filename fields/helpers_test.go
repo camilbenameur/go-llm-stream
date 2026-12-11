@@ -1,7 +1,6 @@
 package fields
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -144,27 +143,4 @@ func checkNesting(t testing.TB, evs []Event) {
 	if len(open) != 0 {
 		t.Fatalf("%d fields started but never completed", len(open))
 	}
-}
-
-func mustEqualJSON(t testing.TB, got, want []byte) {
-	t.Helper()
-	var g, w any
-	if err := json.Unmarshal(got, &g); err != nil {
-		t.Fatalf("unmarshal got %q: %v", got, err)
-	}
-	if err := json.Unmarshal(want, &w); err != nil {
-		t.Fatalf("unmarshal want %q: %v", want, err)
-	}
-	if !bytes.Equal(mustMarshal(t, g), mustMarshal(t, w)) {
-		t.Fatalf("JSON differs:\n got %s\nwant %s", got, want)
-	}
-}
-
-func mustMarshal(t testing.TB, v any) []byte {
-	t.Helper()
-	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
 }
